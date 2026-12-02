@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Individuals to Populations · Simulator</title><link rel="stylesheet" href="styles.css"></head>
+<body><header><span class="mark" aria-hidden="true">∿</span><strong>Individuals to Populations</strong><span class="headerTag">Research simulator</span></header>
+<main><div class="title"><div><h1>Model simulator</h1><p>Lexical learning and population dynamics</p></div><label>Configuration<select id="preset"><option>General model</option><option>English /aɪ/-raising</option><option>Philadelphia short-a · five types</option></select></label></div>
+<div id="status" role="status"></div>
+<div class="layout"><aside><div class="sectionhead"><h2>Parameters</h2><button id="reset">Reset</button></div>
+<h3>Source mixture <i>π</i></h3><div id="mixture"></div>
+<h3>Lexical inventory</h3><div id="classes"></div>
+<h3>Population update</h3><div class="field"><label for="turnover">Turnover (ρ)</label><input id="turnover" type="number" value="0.1" min="0" max="1" step=".01"></div>
+<div class="field"><label for="steps">Updates</label><input id="steps" type="number" value="40" min="0" max="200" step="1"></div>
+</aside><section class="results">
+<div class="panel"><div class="sectionhead"><h2>Population trajectory</h2><span class="meta">Well-mixed population</span></div><div id="legend"></div>
+<canvas id="chart" role="img" aria-label="Grammar shares over population updates"></canvas><div class="axis">Population update</div>
+<details><summary>View trajectory data</summary><div class="scroll" id="trajectory"></div></details></div>
+<div class="panel"><div class="sectionhead"><h2>Learning outcomes</h2><span class="meta">One cohort</span></div><div class="scroll" id="outcomes"></div></div>
+<div class="panel"><div class="sectionhead"><h2>One learner</h2><button id="sample">Draw a vocabulary</button></div><div id="sampleResult"></div></div>
+</section></div>
+<section class="panel config"><div class="sectionhead"><h2>Model definition</h2><button id="edit">Edit definition</button></div>
+<label>Rule selection<select id="priority"><option value="largest">Largest passing domain · listed order breaks ties</option><option value="listed">First passing rule in listed order</option></select></label><div id="definition"></div><div id="editor" hidden><p>Set the classes, type counts, target values and grammar states. Prediction rows follow the listed state order; null places a class outside a rule’s domain. The last state is the fallback. Production vectors follow target order.</p>
+<label for="json">Configuration JSON</label><textarea id="json" spellcheck="false"></textarea><p id="editorError" role="status"></p><button id="apply">Apply definition</button> <button id="cancel">Cancel</button></div></section></main>
+<script src="model.js"></script><script src="presets.js"></script><script src="app.js"></script></body></html>
