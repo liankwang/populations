@@ -63,7 +63,7 @@ function exact(m,mix,rules,budget) {
     tables *= options;
   });
   const cost=Math.round(tables)*rules.length*m.classes.length;
-  if(cost>budget.left || !Number.isFinite(cost)) throw Error("Exact enumeration is too large for this run. Reduce class counts, targets or updates.");
+  if(cost>budget.left || !Number.isFinite(cost)) throw Error("Exact enumeration is too large for this run. Reduce the class counts or the number of target values.");
   budget.left-=cost;
   const logFact=[0];
   for(let k=1;k<=Math.max(...m.counts);k++) logFact.push(logFact[k-1]+Math.log(k));

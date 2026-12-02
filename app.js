@@ -3,9 +3,21 @@ const $=id=>document.getElementById(id);
 const colours=["#127269","#b65132","#595e95","#8c6823","#3380a2","#ad4c78"];
 const colour=i=>colours[i%colours.length];
 const pct=n=>(100*n).toFixed(2)+"%";
-let model, mix, historyRows=[], worker, latestSample;
-const workerSource=[prepare,probabilities,classify,exact,simulate].map(fn=>fn.toString()).join("\n")+
-  "\nonmessage=({data})=>{try{postMessage(simulate(...data))}catch(e){postMessage({error:e.message})}}";
+let model, mix, worker;
+const featureValues = [
+  {mark: "✓", label: "Present"},
+  {mark: "✗", label: "Absent"}
+];
+function calculateAcquisition({data: [caseModel, mixture]}) {
+  try {
+    const rules = prepare(caseModel);
+    postMessage(exact(caseModel, mixture, rules, {left: 12000000}));
+  } catch (error) {
+    postMessage({error: error.message});
+  }
+}
+const workerSource = [prepare, probabilities, classify, exact].map(fn => fn.toString()).join("\n")
+  + "\nonmessage = " + calculateAcquisition.toString();
 const workerURL=URL.createObjectURL(new Blob([workerSource],{type:"text/javascript"}));
 function el(tag,text){const node=document.createElement(tag);if(text!==undefined) node.textContent=text;return node;}
 function swatch(name,i){const s=el("span"),dot=el("i");dot.className="swatch";dot.style.background=colour(i);s.append(dot,document.createTextNode(name));return s;}
@@ -14,109 +26,222 @@ function table(head,rows,caption){
   const tr=el("tr");head.forEach(x=>tr.append(el("th",x)));t.append(tr);
   rows.forEach(row=>{const r=el("tr");row.forEach(x=>{const td=el("td");td.append(x instanceof Node?x:document.createTextNode(String(x)));r.append(td)});t.append(r)});return t;
 }
-function field(label,input){const d=el("div");d.className="field";const l=el("label",label);l.htmlFor=input.id;d.append(l,input);return d;}
-function control(type,id,value){const inp=el("input");inp.type=type;inp.id=id;inp.value=value;return inp;}
-function validateMix(p,n){
-  if(!Array.isArray(p)||p.length!==n||p.some(x=>!Number.isFinite(x)||x<0)||Math.abs(p.reduce((a,b)=>a+b,0)-1)>1e-10)
-    throw Error("Source shares must match the states and sum to one.");
+// Each clause predicts one outcome over a set of classes. A rule can have
+// several clauses (as in short-a), but still receives a single productivity test.
+let clauses;
+function loadPreset(index) {
+  model = JSON.parse(JSON.stringify(presets[index]));
+  mix = model.mix.slice();
+  clauses = model.predictions.map(row => {
+    const values = [...new Set(row.filter(value => value !== null))];
+    if (!values.length) values.push(model.targets[0]);
+    return values.map(value => ({
+      target: model.targets.indexOf(value),
+      domain: row.map(prediction => prediction === value)
+    }));
+  });
+  resetViews();
+  $("predictorFields").replaceChildren(...model.predictors.map((_, i) => {
+    const title = "Predictor feature " + (i + 1);
+    const label = el("label", title);
+    const input = nameField(model.predictors, i, title, vocabularyFields);
+    input.id = "predictorFeature" + (i + 1);
+    label.htmlFor = input.id;
+    label.append(input);
+    return label;
+  }));
+  vocabularyFields();
+  $("targetFeature").value = model.featureName;
+  ruleFields();
+  mixtureFields();
+  refresh();
 }
-function loadPreset(){
-  model=JSON.parse(JSON.stringify(presets[$("preset").selectedIndex]));mix=model.mix.slice();
-  $("steps").value=40;$("turnover").value=.1;$("editor").hidden=true;$("editorError").textContent="";
-  controls();definition();refresh();
+
+function inputField(type, value, label) {
+  const input = el("input");
+  input.type = type;
+  input.value = value;
+  input.setAttribute("aria-label", label);
+  return input;
 }
-function controls(){
-  $("mixture").replaceChildren();$("classes").replaceChildren();
-  model.states.forEach((state,i)=>{
-    const inp=control("range","share"+i,100*mix[i]);inp.min=0;inp.max=100;inp.step=.1;inp.className="slider";
-    const row=el("div");row.className="field";const l=el("label");l.htmlFor=inp.id;l.append(swatch(state,i));
-    const out=el("output");out.id="shareValue"+i;out.htmlFor=inp.id;row.append(l,out);$("mixture").append(row,inp);
-    inp.oninput=()=>{
-      const chosen=Number(inp.value)/100, rest=mix.reduce((s,p,j)=>s+(j===i?0:p),0);
-      mix=mix.map((p,j)=>j===i?chosen:(1-chosen)*(rest?p/rest:1/(mix.length-1)));
-      syncMix();refresh();
+
+function nameField(names, index, label, onRename) {
+  const input = inputField("text", names[index], label);
+  input.required = true;
+  input.oninput = () => {
+    const name = input.value.trim();
+    const duplicate = names.some((other, i) => i !== index && other === name);
+    input.setCustomValidity(name && !duplicate ? "" : "Enter a distinct, nonempty name.");
+    if (!name || duplicate || names[index] === name) return;
+    names[index] = name;
+    onRename?.();
+  };
+  input.onblur = () => {
+    input.value = names[index];
+    input.setCustomValidity("");
+  };
+  return input;
+}
+
+function vocabularyFields() {
+  const rows = model.classes.map((name, i) => {
+    const label = nameField(model.classes, i, "Name of class " + (i + 1), () => {
+      count.setAttribute("aria-label", "Type count for " + model.classes[i]);
+      values.forEach((select, feature) => select.setAttribute("aria-label", model.classes[i] + " — " + model.predictors[feature]));
+      ruleFields();
+      refresh();
+    });
+    const count = inputField("number", model.counts[i], "Type count for " + name);
+    count.min = 0;
+    count.max = 100000;
+    count.step = 1;
+    count.required = true;
+    count.onchange = () => {
+      if (count.reportValidity()) {
+        model.counts[i] = count.valueAsNumber;
+        refresh();
+      } else count.value = model.counts[i];
     };
+    const values = model.classFeatures[i].map((present, feature) => {
+      const select = el("select");
+      select.setAttribute("aria-label", name + " — " + model.predictors[feature]);
+      featureValues.forEach(value => select.add(new Option(value.mark, value.label)));
+      select.selectedIndex = present ? 0 : 1;
+      select.onchange = () => { model.classFeatures[i][feature] = select.selectedIndex === 0; };
+      return select;
+    });
+    return [label, ...values, count];
   });
-  syncMix();
-  model.classes.forEach((name,i)=>{
-    const inp=control("number","count"+i,model.counts[i]);inp.min=0;inp.max=100000;inp.step=1;
-    inp.onchange=()=>{if(!inp.value||!inp.checkValidity()){inp.reportValidity();inp.value=model.counts[i];return}model.counts[i]=Number(inp.value);refresh()};
-    $("classes").append(field(name,inp));
-  });
-  $("priority").value=model.priority||"largest";
+  $("classes").replaceChildren(table(["Class", ...model.predictors, "Type count"], rows));
 }
-function syncMix(){mix.forEach((p,i)=>{$("share"+i).value=100*p;$("shareValue"+i).textContent=(p*100).toFixed(1)+"%"})}
-function definition(){
-  const area=$("definition");area.replaceChildren();
-  function add(t){const d=el("div");d.className="scroll";d.append(t);area.append(d)}
-  add(table(["Rule",...model.classes],model.predictions.map((row,r)=>[model.states[r],...row.map((value,a)=>{
-    const input=el("select");input.setAttribute("aria-label",model.states[r]+" prediction for "+model.classes[a]);
-    [null,...model.targets].forEach(v=>input.add(new Option(v===null?"Outside domain":v)));
-    input.selectedIndex=value===null?0:model.targets.indexOf(value)+1;
-    input.onchange=()=>{row[a]=input.selectedIndex?model.targets[input.selectedIndex-1]:null;refresh()};return input;
-  })]),"Predictions"));
-  add(table(["Source grammar",...model.classes],model.production.map((row,g)=>[model.states[g],...row.map((p,a)=>{
-    const input=control("text","production"+g+"_"+a,p.join(", "));input.setAttribute("aria-label",model.states[g]+" production for "+model.classes[a]+", "+model.targets.join(", "));
-    input.onchange=()=>{
-      const parts=input.value.split(",").map(s=>s.trim()), values=parts.map(Number);
-      if(parts.includes("")||values.length!==model.targets.length||values.some(v=>!Number.isFinite(v)||v<0)||Math.abs(values.reduce((x,y)=>x+y,0)-1)>1e-10){
-        input.value=row[a].join(", ");$("status").textContent="Production edit reverted. Enter probabilities in target order that sum to 1.";return;
+
+$("targetFeature").oninput = event => {
+  const name = event.target.value.trim();
+  if (!name || name === model.featureName) return;
+  model.featureName = name;
+  ruleFields();
+  if (!$("sample").disabled) updateVocabulary();
+};
+$("targetFeature").onblur = event => { event.target.value = model.featureName; };
+
+function syncPredictions() {
+  model.predictions = clauses.map(rule => model.classes.map((_, i) => {
+    const clause = rule.find(part => part.domain[i]);
+    return clause ? model.targets[clause.target] : null;
+  }));
+}
+
+function ruleFields() {
+  const rows = [];
+  clauses.forEach((rule, r) => {
+    rule.forEach((part, j) => {
+      const domain = el("div");
+      domain.className = "domainChoices";
+      model.classes.forEach((name, a) => {
+        const box = el("input");
+        box.type = "checkbox";
+        box.checked = part.domain[a];
+        box.setAttribute("aria-label", model.states[r] + ", clause " + (j + 1) + ", " + name);
+        box.onchange = () => {
+          // A class can belong to at most one clause of this rule.
+          if (box.checked) rule.forEach(other => { other.domain[a] = false; });
+          part.domain[a] = box.checked;
+          syncPredictions();
+          if (rule.length > 1) {
+            rule.forEach((other,k) => { domainBox(r,k,a).checked = other.domain[a]; });
+          }
+          refresh();
+        };
+        box.id = "domain-" + [r,j,a].join("-");
+        const label = el("label");
+        label.append(box, document.createTextNode(name));
+        domain.append(label);
+      });
+      const prediction = el("select");
+      prediction.id = "prediction-" + r + "-" + j;
+      prediction.setAttribute("aria-label", model.states[r] + " prediction, clause " + (j + 1));
+      featureValues.forEach(value => prediction.add(new Option(value.mark + " " + value.label)));
+      prediction.selectedIndex = part.target;
+      prediction.onchange = () => {
+        part.target = prediction.selectedIndex;
+        syncPredictions();
+        refresh();
+      };
+      let ruleName = "";
+      if (j === 0) {
+        ruleName = nameField(model.states, r, "Name of rule " + (r + 1), () => {
+          rule.forEach((_, k) => {
+            const prefix = model.states[r] + ", clause " + (k + 1) + ", ";
+            model.classes.forEach((name, a) => domainBox(r,k,a).setAttribute("aria-label", prefix + name));
+            $("prediction-" + r + "-" + k).setAttribute("aria-label", model.states[r] + " prediction, clause " + (k + 1));
+          });
+          mixtureFields();
+          explorerLabels();
+          refresh();
+        });
       }
-      row[a]=values;refresh();
-    };return input;
-  })]),"Production probabilities · "+model.targets.join(", ")));
+      rows.push([ruleName, domain, prediction]);
+    });
+  });
+  $("definition").replaceChildren(table(["Rule", "Domain", "Predicted " + model.featureName + " value"], rows));
 }
-function roll(){
-  latestSample=sample(model,mix);
-  const {rows,winner,exceptions,passing}=latestSample;
-  $("sampleResult").replaceChildren(table(["Lexical class",...model.targets],rows.map((r,a)=>[model.classes[a],...r])));
-  const p=el("p");p.append(el("strong","Acquired: "+model.states[winner]),document.createTextNode(" · "+model.predictions.map((_,i)=>model.states[i]+": "+exceptions[i]+" exceptions ("+(passing[i]?"pass":"fail")+")").join(" · ")));$("sampleResult").append(p);
+
+function domainBox(rule, part, index) {
+  return $("domain-" + [rule, part, index].join("-"));
+}
+
+function mixtureFields() {
+  $("mixture").replaceChildren(...model.states.map((name, i) => {
+    const label = el("label");
+    const input = inputField("number", Number((mix[i] * 100).toFixed(8)), name + " source share (%)");
+    input.id = "share" + i;
+    input.min = 0;
+    input.max = 100;
+    input.step = "any";
+    input.required = true;
+    input.oninput = () => {
+      mix[i] = input.validity.valid ? input.valueAsNumber / 100 : NaN;
+      refresh();
+    };
+    label.append(swatch(name, i), input, document.createTextNode("%"));
+    return label;
+  }));
 }
 function refresh(){
-  if(worker)worker.terminate();historyRows=[];$("outcomes").replaceChildren();$("trajectory").replaceChildren();
-  $("legend").replaceChildren(...model.states.map(swatch));draw();roll();
-  if(!$("steps").value||!$("turnover").value||!$("steps").checkValidity()||!$("turnover").checkValidity()){
-    $("status").textContent="Enter 0–200 whole updates and turnover between 0 and 1.";return;
+  if (worker) worker.terminate();
+  worker = null;
+  $("outcomes").replaceChildren();
+  const total = mix.reduce((sum, share) => sum + share, 0);
+  const valid = Number.isFinite(total) && Math.abs(total - 1) < 1e-9;
+  $("sample").disabled = !valid;
+  updateExplorer(valid);
+  if (!valid) {
+    $("mixStatus").textContent = Number.isFinite(total)
+      ? "Total " + Number((100 * total).toFixed(6)) + "%. Enter shares totaling 100%."
+      : "Enter a percentage from 0 to 100 for each source.";
+    $("childDecision").replaceChildren();
+    $("sampleResult").replaceChildren();
+    $("status").textContent = "";
+    return;
   }
-  $("status").textContent="Calculating…";
-  worker=new Worker(workerURL);
-  worker.onerror=()=>{$("status").textContent="The calculation could not run in this browser."};
-  worker.onmessage=({data})=>{
-    worker.terminate();worker=null;
-    if(data.error){$("status").textContent=data.error;return}
-    $("status").textContent="";historyRows=data.history;
-    $("outcomes").replaceChildren(table(["Grammar","Input share","TP passes","Acquired"],model.states.map((s,i)=>[swatch(s,i),pct(mix[i]),i<data.first.eligible.length?pct(data.first.eligible[i]):"—",pct(data.first.outcomes[i])])));
-    $("trajectory").replaceChildren(table(["Update",...model.states],historyRows.map((row,t)=>[t,...row.map(pct)])));draw();
+  $("mixStatus").textContent = "";
+  updateVocabulary();
+  $("status").textContent = "Calculating…";
+  const current = new Worker(workerURL);
+  worker = current;
+  current.onmessage = ({data}) => {
+    if (worker !== current) return;
+    current.terminate();
+    worker = null;
+    $("status").textContent = data.error || "";
+    if (data.error) return;
+    renderAcquisition(data);
   };
-  worker.postMessage([model,mix,Number($("steps").value),Number($("turnover").value)]);
+  current.onerror = () => {
+    if (worker !== current) return;
+    current.terminate();
+    worker = null;
+    $("status").textContent = "The acquisition calculation could not run in this browser.";
+  };
+  current.postMessage([model, mix]);
 }
-function draw(){
-  const cv=$("chart"),w=cv.clientWidth,h=cv.clientHeight,dpr=window.devicePixelRatio||1;
-  cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);const ctx=cv.getContext("2d");ctx.scale(dpr,dpr);
-  const left=43,right=w-12,top=12,bottom=h-25;ctx.font="12px system-ui";ctx.fillStyle="#536669";
-  for(let tick=0;tick<=4;tick++){
-    const y=bottom-(bottom-top)*tick/4;ctx.textAlign="right";ctx.fillText(tick*25+"%",left-7,y+4);
-    ctx.strokeStyle="#dbe2df";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
-  }
-  const end=historyRows.length-1;if(end<0)return;
-  const x=t=>left+(right-left)*t/Math.max(1,end);
-  const ticks=new Set(Array.from({length:5},(_,i)=>Math.round(i*end/4)));
-  ctx.textAlign="center";ticks.forEach(t=>ctx.fillText(t,x(t),bottom+18));
-  model.states.forEach((_,g)=>{
-    ctx.strokeStyle=colour(g);ctx.lineWidth=2.8;ctx.beginPath();
-    historyRows.forEach((row,t)=>{const y=bottom-row[g]*(bottom-top);if(t)ctx.lineTo(x(t),y);else ctx.moveTo(x(t),y)});
-    ctx.stroke();ctx.fillStyle=colour(g);ctx.beginPath();ctx.arc(x(end),bottom-historyRows[end][g]*(bottom-top),3,0,2*Math.PI);ctx.fill();
-  });
-}
-$("preset").onchange=loadPreset;$("reset").onclick=loadPreset;$("sample").onclick=roll;
-$("priority").onchange=()=>{model.priority=$("priority").value;refresh()};
-$("turnover").onchange=refresh;$("steps").onchange=refresh;
-$("edit").onclick=()=>{$("editor").hidden=false;$("json").value=JSON.stringify({...model,mix},null,2);$("editorError").textContent="";$("json").focus()};
-$("cancel").onclick=()=>{$("editor").hidden=true};
-$("apply").onclick=()=>{
-  try{const next=JSON.parse($("json").value);prepare(next);validateMix(next.mix,next.states.length);
-    if(next.priority && !["largest","listed"].includes(next.priority))throw Error("Unknown rule priority.");
-    model=next;mix=next.mix.slice();$("editor").hidden=true;controls();definition();refresh();
-  }catch(e){$("editorError").textContent=e.message}
-};
-window.addEventListener("resize",draw);loadPreset();

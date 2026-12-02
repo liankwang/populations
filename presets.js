@@ -1,5 +1,8 @@
 const presets = [
   {
+    "featureName": "Feature A",
+    "predictors": ["Predictor A", "Predictor B"],
+    "classFeatures": [[true, true], [true, false]],
     "classes": [
       "Class A",
       "Class B"
@@ -66,9 +69,12 @@ const presets = [
     ]
   },
   {
+    "featureName": "Raising",
+    "predictors": ["Following underlying /t/", "Following surface [t]"],
+    "classFeatures": [[true, true], [true, false]],
     "classes": [
-      "Surface [t]",
-      "Flap from /t/"
+      "write-type",
+      "writer-type"
     ],
     "counts": [
       69,
@@ -81,7 +87,7 @@ const presets = [
     "states": [
       "Canonical",
       "Transparent",
-      "Non-raising"
+      "No raising"
     ],
     "predictions": [
       [
@@ -132,6 +138,9 @@ const presets = [
     ]
   },
   {
+    "featureName": "Tensing",
+    "predictors": ["Traditional tensing context", "Prenasal context"],
+    "classFeatures": [[false, false], [false, true], [false, false], [true, false], [false, true]],
     "classes": [
       "bad",
       "hammer",
